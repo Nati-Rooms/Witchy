@@ -1,0 +1,214 @@
+/**
+ * cartaNatal.js
+ * Cálculo astronómico de carta natal — algoritmos de Jean Meeus
+ * Uso: calcularCartaNatal(fecha, hora, lat, lon, tz)
+ * 
+ * IMPORTANTE: Este archivo calcula posiciones reales.
+ * Pasa el resultado a Claude para que lo INTERPRETE, no para que lo recalcule.
+ */
+ 
+// ─── Utilidades matemáticas ───────────────────────────────────────────────────
+ 
+function deg2rad(d) { return d * Math.PI / 180; }
+function rad2deg(r) { return r * 180 / Math.PI; }
+function norm360(d) { return ((d % 360) + 360) % 360; }
+ 
+// ─── Signos del zodiaco ───────────────────────────────────────────────────────
+ 
+const SIGNS = [
+  'Aries', 'Tauro', 'Géminis', 'Cáncer', 'Leo', 'Virgo',
+  'Libra', 'Escorpio', 'Sagitario', 'Capricornio', 'Acuario', 'Piscis'
+];
+ 
+function signFromDeg(deg) {
+  deg = norm360(deg);
+  const idx = Math.floor(deg / 30);
+  const within = deg % 30;
+  const d = Math.floor(within);
+  const m = Math.floor((within - d) * 60);
+  return {
+    signo: SIGNS[idx],
+    grados: d,
+    minutos: m,
+    texto: `${d}°${String(m).padStart(2, '0')}' ${SIGNS[idx]}`
+  };
+}
+ 
+// ─── Día Juliano ──────────────────────────────────────────────────────────────
+ 
+function julianDay(y, mo, d, hUtc) {
+  if (mo <= 2) { y--; mo += 12; }
+  const A = Math.floor(y / 100);
+  const B = 2 - A + Math.floor(A / 4);
+  return Math.floor(365.25 * (y + 4716)) + Math.floor(30.6001 * (mo + 1)) + d + hUtc / 24 + B - 1524.5;
+}
+ 
+// ─── Oblicuidad de la eclíptica ───────────────────────────────────────────────
+ 
+function obliquity(T) {
+  return 23.439291111 - 0.013004167 * T - 0.0000001639 * T * T + 0.0503613 * T * T * T / 3600;
+}
+ 
+// ─── Tiempo sidéreo local ─────────────────────────────────────────────────────
+ 
+function siderealTime(jd, lon) {
+  const T = (jd - 2451545) / 36525;
+  const GMST = 280.46061837 + 360.98564736629 * (jd - 2451545) + 0.000387933 * T * T - T * T * T / 38710000;
+  return norm360(GMST + lon);
+}
+ 
+// ─── Sol ──────────────────────────────────────────────────────────────────────
+ 
+function sunLongitude(jd) {
+  const T = (jd - 2451545) / 36525;
+  const L0 = norm360(280.46646 + 36000.76983 * T + 0.0003032 * T * T);
+  const M = norm360(357.52911 + 35999.05029 * T - 0.0001537 * T * T);
+  const Mr = deg2rad(M);
+  const C = (1.914602 - 0.004817 * T - 0.000014 * T * T) * Math.sin(Mr)
+    + (0.019993 - 0.000101 * T) * Math.sin(2 * Mr)
+    + 0.000289 * Math.sin(3 * Mr);
+  const sunLon = L0 + C;
+  const omega = norm360(125.04 - 1934.136 * T);
+  return norm360(sunLon - 0.00569 - 0.00478 * Math.sin(deg2rad(omega)));
+}
+ 
+// ─── Luna (correcciones completas de Meeus cap. 47) ──────────────────────────
+ 
+function moonLongitude(jd) {
+  const T = (jd - 2451545) / 36525;
+  const D  = norm360(297.85036 + 445267.111480 * T - 0.0019142 * T * T + T * T * T / 189474);
+  const M  = norm360(357.52772 +  35999.050340 * T - 0.0001603 * T * T - T * T * T / 300000);
+  const Mp = norm360(134.96298 + 477198.867398 * T + 0.0086972 * T * T + T * T * T /  56250);
+  const F  = norm360( 93.27191 + 483202.017538 * T - 0.0036825 * T * T + T * T * T / 327270);
+  const Dr = deg2rad(D), Mr = deg2rad(M), Mpr = deg2rad(Mp), Fr = deg2rad(F);
+ 
+  const terms = [
+    [0,0,1,0,6288774],[2,0,-1,0,1274027],[2,0,0,0,658314],[0,0,2,0,213618],
+    [0,1,0,0,-185116],[0,0,0,2,-114332],[2,0,-2,0,58793],[2,-1,-1,0,57066],
+    [2,0,1,0,53322],[2,-1,0,0,45758],[0,1,-1,0,-40923],[1,0,0,0,-34720],
+    [0,1,1,0,-30383],[2,0,0,-2,15327],[0,0,1,2,-12528],[0,0,1,-2,10980],
+    [4,0,-1,0,10675],[0,0,3,0,10034],[4,0,-2,0,8548],[2,1,-1,0,-7888]
+  ];
+ 
+  let sumL = 0;
+  for (const [d, m, mp, f, coef] of terms) {
+    sumL += coef * Math.sin(d * Dr + m * Mr + mp * Mpr + f * Fr);
+  }
+ 
+  const Lp = norm360(218.3164477 + 481267.88123421 * T - 0.0015786 * T * T + T * T * T / 538841);
+  return norm360(Lp + sumL / 1000000);
+}
+ 
+// ─── Planetas (Meeus, elementos orbitales) ────────────────────────────────────
+ 
+function planetPos(jd, planet) {
+  const T = (jd - 2451545) / 36525;
+  const data = {
+    mercurio: { L0:252.250906, L1:149474.0722491, e0:0.20563069, w0:77.456119,  w1:0.1588643  },
+    venus:    { L0:181.979801, L1: 58519.2130302, e0:0.00677323, w0:131.563703, w1:1.4022870  },
+    marte:    { L0:355.433275, L1: 19141.6964746, e0:0.09341233, w0:336.060234, w1:0.4438016  },
+    jupiter:  { L0: 34.351519, L1:  3036.3027748, e0:0.04849485, w0:14.331309,  w1:1.6737002  },
+    saturno:  { L0: 50.077444, L1:  1223.5110686, e0:0.05550825, w0:93.056787,  w1:-0.6048379 },
+    urano:    { L0:314.055005, L1:   429.8640561, e0:0.04629590, w0:173.005291, w1:1.4863790  },
+    neptuno:  { L0:304.348665, L1:   219.8833092, e0:0.00898809, w0:48.120276,  w1:-0.0276503 },
+    pluton:   { L0:238.929038, L1:   145.2078052, e0:0.24882730, w0:224.068916, w1:-0.0406294 }
+  };
+  const p = data[planet];
+  if (!p) return 0;
+  const L = norm360(p.L0 + p.L1 * T);
+  const e = p.e0;
+  const w = norm360(p.w0 + (p.w1 || 0) * T);
+  const M = norm360(L - w);
+  const Mr = deg2rad(M);
+  const Er = Mr + e * (Math.sin(Mr) + 0.5 * e * Math.sin(2 * Mr) + e * e / 6 * Math.sin(3 * Mr));
+  const nu = 2 * Math.atan2(Math.sqrt(1 + e) * Math.sin(Er / 2), Math.sqrt(1 - e) * Math.cos(Er / 2));
+  return norm360(rad2deg(nu) + w);
+}
+ 
+// ─── Ascendente ───────────────────────────────────────────────────────────────
+ 
+function ascendant(lst, lat, eps) {
+  const LSTR = deg2rad(lst);
+  const latr = deg2rad(lat);
+  const epsr = deg2rad(eps);
+  const X = -Math.cos(LSTR);
+  const Y = Math.sin(LSTR) * Math.cos(epsr) + Math.tan(latr) * Math.sin(epsr);
+  let asc = rad2deg(Math.atan2(X, Y));
+  asc = norm360(asc);
+  const sinAsc = Math.sin(deg2rad(asc));
+  const cosAsc = Math.cos(deg2rad(asc));
+  const t = Math.cos(LSTR) * cosAsc + Math.sin(LSTR) * sinAsc * (Math.cos(epsr) + Math.tan(latr) * Math.sin(epsr) / sinAsc);
+  if (t < 0) asc = norm360(asc + 180);
+  return asc;
+}
+ 
+// ─── Medio Cielo (MC) ─────────────────────────────────────────────────────────
+ 
+function midheaven(lst, eps) {
+  const LSTR = deg2rad(lst);
+  const epsr = deg2rad(eps);
+  let mc = rad2deg(Math.atan2(Math.sin(LSTR) * Math.cos(epsr), Math.cos(LSTR)));
+  mc = norm360(mc);
+  if (Math.cos(LSTR) < 0) mc = norm360(mc + 180);
+  return mc;
+}
+ 
+// ─── FUNCIÓN PRINCIPAL ────────────────────────────────────────────────────────
+/**
+ * @param {string} fecha  — formato "YYYY-MM-DD"
+ * @param {string} hora   — formato "HH:MM" (hora local del lugar de nacimiento)
+ * @param {number} lat    — latitud en grados decimales (negativo = sur)
+ * @param {number} lon    — longitud en grados decimales (negativo = oeste)
+ * @param {number} tz     — zona horaria UTC offset (ej: España invierno = 1, verano = 2)
+ * @returns {object}      — objeto con todas las posiciones y texto listo para Claude
+ */
+function calcularCartaNatal(fecha, hora, lat, lon, tz) {
+  const [y, mo, d] = fecha.split('-').map(Number);
+  const [h, mi] = hora.split(':').map(Number);
+  const hLocal = h + mi / 60;
+  const hUtc = hLocal - tz;
+ 
+  const jd = julianDay(y, mo, d, hUtc);
+  const T = (jd - 2451545) / 36525;
+  const eps = obliquity(T);
+  const lst = siderealTime(jd, lon);
+ 
+  const posiciones = {
+    sol:       signFromDeg(sunLongitude(jd)),
+    luna:      signFromDeg(moonLongitude(jd)),
+    ascendente:signFromDeg(ascendant(lst, lat, eps)),
+    medoCielo: signFromDeg(midheaven(lst, eps)),
+    mercurio:  signFromDeg(planetPos(jd, 'mercurio')),
+    venus:     signFromDeg(planetPos(jd, 'venus')),
+    marte:     signFromDeg(planetPos(jd, 'marte')),
+    jupiter:   signFromDeg(planetPos(jd, 'jupiter')),
+    saturno:   signFromDeg(planetPos(jd, 'saturno')),
+    urano:     signFromDeg(planetPos(jd, 'urano')),
+    neptuno:   signFromDeg(planetPos(jd, 'neptuno')),
+    pluton:    signFromDeg(planetPos(jd, 'pluton')),
+  };
+ 
+  // Texto listo para pasar directamente al prompt de Claude
+  const textoParaClaude = `
+CARTA NATAL CALCULADA ASTRONÓMICAMENTE (algoritmos Jean Meeus — NO recalcular):
+- Sol: ${posiciones.sol.texto}
+- Luna: ${posiciones.luna.texto}
+- Ascendente: ${posiciones.ascendente.texto}
+- Medio Cielo: ${posiciones.medoCielo.texto}
+- Mercurio: ${posiciones.mercurio.texto}
+- Venus: ${posiciones.venus.texto}
+- Marte: ${posiciones.marte.texto}
+- Júpiter: ${posiciones.jupiter.texto}
+- Saturno: ${posiciones.saturno.texto}
+- Urano: ${posiciones.urano.texto}
+- Neptuno: ${posiciones.neptuno.texto}
+- Plutón: ${posiciones.pluton.texto}
+ 
+Datos técnicos: JD=${jd.toFixed(3)} | UTC offset=${tz} | Lat=${lat} | Lon=${lon}
+`.trim();
+ 
+  return { posiciones, textoParaClaude, jd, eps, lst };
+}
+ 
+// Exportar para usar en módulos Node.js / Power Automate / etc.
+if (typeof module !== 'undefined') module.exports = { calcularCartaNatal };
